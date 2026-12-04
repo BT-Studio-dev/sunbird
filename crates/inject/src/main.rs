@@ -74,6 +74,23 @@ mod windows {
       thread_id:  u32,
    }
 
+   /// `OSVERSIONINFOW` for `RtlGetVersion`, which does not lie about the OS
+   /// version based on the launcher's Windows 10 compatibility manifest.
+   #[repr(C)]
+   struct OsVersionInfo {
+      size:     u32,
+      major:    u32,
+      minor:    u32,
+      build:    u32,
+      platform: u32,
+      service:  [u16; 128],
+   }
+
+   #[link(name = "ntdll")]
+   unsafe extern "system" {
+      fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+   }
+
    const LAUNCHER_ASSET: &str = if cfg!(target_arch = "aarch64") {
       "sunbird-windows-aarch64.exe"
    } else {
@@ -378,6 +395,49 @@ mod windows {
    /// Set for the launcher a self-update starts, so it doesn't update again.
    const SELF_UPDATED: &str = "SUNBIRD_SELF_UPDATED";
 
+   fn require_supported_windows(major: u32, minor: u32) -> misstep::Result<()> {
+      if major >= 10 {
+         return Ok(());
+      }
+      let name = match (major, minor) {
+         (6, 1) => "Windows 7",
+         (6, 2) => "Windows 8",
+         (6, 3) => "Windows 8.1",
+         _ => "This version of Windows",
+      };
+      misstep::bail!(
+         "{name} is not supported. Discord Phoenix and Sunbird require Windows 10 or newer. \
+          Upgrade Windows before installing Discord Phoenix."
+      );
+   }
+
+   fn check_windows_version() -> misstep::Result<()> {
+      let mut info = OsVersionInfo {
+         size:     u32::try_from(std::mem::size_of::<OsVersionInfo>()).unwrap_or_default(),
+         major:    0,
+         minor:    0,
+         build:    0,
+         platform: 0,
+         service:  [0; 128],
+      };
+      // SAFETY: `info` is an `OSVERSIONINFOW` with its size filled in.
+      let status = unsafe { RtlGetVersion(&raw mut info) };
+      if status < 0 {
+         misstep::bail!("Sunbird couldn't check your Windows version (NTSTATUS {status:#X}).");
+      }
+      require_supported_windows(info.major, info.minor)
+   }
+
+   fn discord_executable(app: &Path) -> misstep::Result<PathBuf> {
+      let Some(exe) = crate::discord::client(app) else {
+         misstep::bail!(
+            "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+            app.display()
+         );
+      };
+      Ok(exe)
+   }
+
    pub fn run() -> misstep::Result<()> {
       let local = env::var_os("LOCALAPPDATA")
          .filter(|dir| !dir.is_empty())
@@ -396,6 +456,9 @@ mod windows {
          uninstall(&local, &home);
          return Ok(());
       }
+      // Discord Phoenix's installer cannot run on Windows 7/8. Say so before
+      // reporting it missing or modifying shortcuts and downloaded files.
+      check_windows_version()?;
       let mut no_runtime = false;
       while args
          .next_if(|arg| arg == "--no-runtime" || arg == "--gate-only")
@@ -404,12 +467,7 @@ mod windows {
          no_runtime = true;
       }
       let app = local.join("DiscordPhoenix").join("app");
-      let Some(exe) = crate::discord::client(&app) else {
-         misstep::bail!(
-            "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
-            app.display()
-         );
-      };
+      let exe = discord_executable(&app)?;
       let explicit = args.next_if(|arg| {
          Path::new(arg)
             .extension()
@@ -891,6 +949,22 @@ mod windows {
          assert_eq!(super::listed_crc(manifest, DLL), Some(169_525_743));
          assert_eq!(super::listed_crc("{\"loader\": \"1\"}", DLL), None);
          assert_eq!(super::listed_crc("{\"sunbird-windows-x86_64.exe\": \"x\"}", EXE), None);
+      }
+
+      #[test]
+      fn rejects_windows_versions_discord_phoenix_cannot_install_on() {
+         for (major, minor, name) in [
+            (6, 1, "Windows 7"),
+            (6, 2, "Windows 8"),
+            (6, 3, "Windows 8.1"),
+         ] {
+            let err = super::require_supported_windows(major, minor).unwrap_err();
+            let message = super::describe(&err);
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("Windows 10 or newer"), "{message}");
+         }
+         assert!(super::require_supported_windows(10, 0).is_ok());
+         assert!(super::require_supported_windows(11, 0).is_ok());
       }
 
       #[test]
