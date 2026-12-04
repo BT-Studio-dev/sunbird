@@ -428,6 +428,16 @@ mod windows {
       require_supported_windows(info.major, info.minor)
    }
 
+   fn discord_executable(app: &Path) -> misstep::Result<PathBuf> {
+      let Some(exe) = crate::discord::client(app) else {
+         misstep::bail!(
+            "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+            app.display()
+         );
+      };
+      Ok(exe)
+   }
+
    pub fn run() -> misstep::Result<()> {
       let local = env::var_os("LOCALAPPDATA")
          .filter(|dir| !dir.is_empty())
@@ -457,12 +467,7 @@ mod windows {
          no_runtime = true;
       }
       let app = local.join("DiscordPhoenix").join("app");
-      let Some(exe) = crate::discord::client(&app) else {
-         misstep::bail!(
-            "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
-            app.display()
-         );
-      };
+      let exe = discord_executable(&app)?;
       let explicit = args.next_if(|arg| {
          Path::new(arg)
             .extension()
